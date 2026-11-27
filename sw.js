@@ -1,5 +1,5 @@
 // 殻（HTML/JS/CSS）だけをキャッシュする。他オリジン（Supabase）は一切触らない。
-const CACHE = "cqa-shell-v3";
+const CACHE = "cqa-shell-v4";
 const SHELL = ["./", "index.html", "app.js", "style.css", "crypto.js", "questions.js", "appeal.js", "stmt.js", "copytext.js","backend-mock.js", "backend-supabase.js", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
@@ -15,7 +15,7 @@ self.addEventListener("fetch", (e) => {
   const req = e.request;
   if (req.method !== "GET" || new URL(req.url).origin !== self.location.origin) return;
   e.respondWith(
-    fetch(req)
+    fetch(req, { cache: "no-cache" })
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
