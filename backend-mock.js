@@ -114,7 +114,21 @@ export function createMockBackend(storage = globalThis.localStorage, { today = (
       const db = load();
       const user = me();
       if (!isMember(db, pair_id, user)) throw new Error("このペアのメンバーではありません");
-      const t = { id: uid(), pair_id, title_ciphertext: title_ciphertext ?? null, title_iv: title_iv ?? null, status: "open", created_at: now() };
+      const t = { id: uid(), pair_id, title_ciphertext: title_ciphertext ?? null, title_iv: title_iv ?? null, appeal_of: null, status: "open", created_at: now() };
+      db.trials.push(t);
+      db.trial_statements.push({ id: uid(), trial_id: t.id, author_id: user, role: "plaintiff", ciphertext, iv, created_at: now() });
+      save(db);
+      return t;
+    },
+    // 控訴：judged の原審のペアメンバーのみ。原審へのリンク付きの新しい裁判を立て、控訴人を原告にする（不可分）。
+    async openAppeal({ original_id, title_ciphertext, title_iv, ciphertext, iv }) {
+      const db = load();
+      const user = me();
+      const orig = db.trials.find((t) => t.id === original_id);
+      if (!orig || !isMember(db, orig.pair_id, user)) throw new Error("控訴できる裁判ではありません");
+      if (orig.status !== "judged") throw new Error("判決済みの裁判だけ控訴できます");
+      if (db.trials.some((t) => t.appeal_of === orig.id)) throw new Error("この裁判にはすでに二審があります"); // DB の unique index と同じ意味論
+      const t = { id: uid(), pair_id: orig.pair_id, title_ciphertext: title_ciphertext ?? null, title_iv: title_iv ?? null, appeal_of: orig.id, status: "open", created_at: now() };
       db.trials.push(t);
       db.trial_statements.push({ id: uid(), trial_id: t.id, author_id: user, role: "plaintiff", ciphertext, iv, created_at: now() });
       save(db);
@@ -128,7 +142,7 @@ export function createMockBackend(storage = globalThis.localStorage, { today = (
       t.status = status;
       save(db);
     },
-    // trial_statements：相手の文は「同じ trial に自分の文がある」ときだけ。
+    // trial_statements：ペアメンバーなら相手の文も読める（起訴状は即、答弁は提出直後に開示）。
     async putStatement({ trial_id, role, ciphertext, iv }) {
       const db = load();
       const user = me();
@@ -140,13 +154,40 @@ export function createMockBackend(storage = globalThis.localStorage, { today = (
       save(db);
       return row;
     },
+    // 自分の既存の文だけを差し替える。判決（status=judged）後は不可。相手の提出有無は問わない。
+    async updateStatement({ trial_id, ciphertext, iv }) {
+      const db = load();
+      const user = me();
+      const pid = pairOfTrial(db, trial_id);
+      if (!pid || !isMember(db, pid, user)) throw new Error("裁判が見つかりません");
+      const row = db.trial_statements.find((s) => s.trial_id === trial_id && s.author_id === user);
+      if (!row) throw new Error("編集できる提出文がありません");
+      if (db.trials.find((t) => t.id === trial_id).status === "judged") throw new Error("判決済みのため編集できません");
+      row.ciphertext = ciphertext;
+      row.iv = iv;
+      save(db);
+      return row;
+    },
+    // 件名の編集（原告のみ・判決前まで）。
+    async updateTrialTitle({ trial_id, title_ciphertext, title_iv }) {
+      const db = load();
+      const user = me();
+      const t = db.trials.find((x) => x.id === trial_id);
+      if (!t || !isMember(db, t.pair_id, user)) throw new Error("裁判が見つかりません");
+      const stmts = db.trial_statements.filter((s) => s.trial_id === trial_id);
+      if (!stmts.some((s) => s.author_id === user && s.role === "plaintiff")) throw new Error("件名を編集できるのは原告だけです");
+      if (t.status === "judged") throw new Error("判決済みのため編集できません");
+      t.title_ciphertext = title_ciphertext;
+      t.title_iv = title_iv;
+      save(db);
+      return t;
+    },
     async listStatements() {
       const db = load();
       const user = me();
-      const mine = new Set(db.trial_statements.filter((s) => s.author_id === user).map((s) => s.trial_id));
       return db.trial_statements.filter((s) => {
         const pid = pairOfTrial(db, s.trial_id);
-        return pid && isMember(db, pid, user) && (s.author_id === user || mine.has(s.trial_id));
+        return pid && isMember(db, pid, user);
       });
     },
     // 判決保存：verdicts 挿入＋status を judged へ更新を不可分に行う。

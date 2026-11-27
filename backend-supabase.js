@@ -135,12 +135,26 @@ export function createSupabaseBackend(url, anonKey, storage = globalThis.localSt
     async openTrial({ pair_id, title_ciphertext, title_iv, ciphertext, iv }) {
       return api("/rest/v1/rpc/open_trial", { method: "POST", body: { p_pair: pair_id, p_title_ciphertext: title_ciphertext, p_title_iv: title_iv, p_ciphertext: ciphertext, p_iv: iv } });
     },
+    async openAppeal({ original_id, title_ciphertext, title_iv, ciphertext, iv }) {
+      return api("/rest/v1/rpc/open_appeal", { method: "POST", body: { p_original: original_id, p_title_ciphertext: title_ciphertext, p_title_iv: title_iv, p_ciphertext: ciphertext, p_iv: iv } });
+    },
     async setTrialStatus(trial_id, status) {
       const rows = await api(`/rest/v1/trials?id=eq.${trial_id}`, { method: "PATCH", body: { status }, prefer: "return=representation" });
       if (!rows?.length) throw new Error("裁判の状態を更新できませんでした（権限がないか、存在しません）");
     },
     async putStatement({ trial_id, role, ciphertext, iv }) {
       return insertReturning("trial_statements", { trial_id, role, author_id: session.user.id, ciphertext, iv });
+    },
+    // 自分の既存の文だけを差し替える（RLS：判決前の自分の文のみ。0行更新は例外）。
+    async updateStatement({ trial_id, ciphertext, iv }) {
+      const rows = await api(`/rest/v1/trial_statements?trial_id=eq.${trial_id}&author_id=eq.${session.user.id}`, { method: "PATCH", body: { ciphertext, iv }, prefer: "return=representation" });
+      if (!rows?.length) throw new Error("提出文を更新できませんでした（判決済みか、自分の文がありません）");
+      return rows[0];
+    },
+    async updateTrialTitle({ trial_id, title_ciphertext, title_iv }) {
+      const rows = await api(`/rest/v1/trials?id=eq.${trial_id}`, { method: "PATCH", body: { title_ciphertext, title_iv }, prefer: "return=representation" });
+      if (!rows?.length) throw new Error("件名を更新できませんでした（権限がないか、存在しません）");
+      return rows[0];
     },
     async listStatements() {
       return api("/rest/v1/trial_statements?select=*");

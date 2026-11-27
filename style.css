@@ -26,3 +26,4 @@ nav#tabs { position:fixed; bottom:0; left:0; right:0; display:flex; background:#
 nav#tabs a { flex:1; text-align:center; padding:12px 0; color:var(--mute); text-decoration:none; font-size:.9rem; }
 nav#tabs a.on { color:var(--accent); font-weight:bold; }
 a.item { display:block; text-decoration:none; color:inherit; }
+a.btn { display:inline-block; margin-top:8px; padding:10px 16px; border-radius:8px; background:var(--accent, #4a6fa5); color:#fff; text-decoration:none; }

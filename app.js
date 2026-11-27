@@ -2,6 +2,7 @@ import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 import { createMockBackend } from "./backend-mock.js";
 import { createSupabaseBackend } from "./backend-supabase.js";
 import { PBKDF2_ITERATIONS, iterationsFor, deriveKey, generateSalt, makeKeyCheck, verifyKeyCheck, encryptJson, decryptJson, exportKey, importKey } from "./crypto.js";
+import { trialLevel, levelLabel, appealOf } from "./appeal.js";
 import { questionFor, snapshotRow, todayString } from "./questions.js";
 
 const MOCK = !SUPABASE_URL && !SUPABASE_ANON_KEY;
@@ -26,7 +27,7 @@ function h(tag, attrs = {}, ...kids) {
 }
 const keyStore = (pairId) => `cqa_key_${pairId}`;
 const fmtDate = (iso) => new Date(iso).toLocaleDateString("ja-JP");
-const STATUS = { open: "提出待ち", revealed: "開示済み", judged: "判決済み" };
+const STATUS = { open: "答弁待ち", revealed: "答弁済み", judged: "判決済み" };
 
 // フォーム送信の共通処理：二重送信防止＋エラーを画面に出す（握りつぶさない）
 function form(fields, submitLabel, onSubmit) {
@@ -49,6 +50,7 @@ function form(fields, submitLabel, onSubmit) {
 }
 const field = (label, name, opts = {}) => {
   const input = opts.area ? h("textarea", { name, required: "", ...opts.attrs }) : h("input", { name, required: "", type: opts.type || "text", autocomplete: opts.auto || "off", ...opts.attrs });
+  if (opts.value != null) input.value = opts.value;
   return h("div", {}, h("label", {}, label), input);
 };
 
@@ -230,7 +232,7 @@ async function viewTrials() {
   for (const t of trials) {
     wrap.append(h("a", { class: "card item", href: `#/trials/${t.id}` },
       h("span", { class: `badge ${t.status === "judged" ? "ok" : ""}` }, STATUS[t.status]), h("span", { class: "mute" }, fmtDate(t.created_at)),
-      h("div", {}, await trialTitle(t))));
+      h("div", {}, await trialTitle(t), trialLevel(trials, t) > 1 ? h("span", { class: "badge" }, levelLabel(trialLevel(trials, t))) : null)));
   }
   return wrap;
 }
@@ -242,55 +244,113 @@ async function trialTitle(t) {
   return d.error ?? d.title;
 }
 
-async function viewTrialDetail(id) {
+async function viewTrialDetail(id, sub) {
   const [trials, allStmts, verdicts] = await Promise.all([backend.listTrials(S.pair.id), backend.listStatements(), backend.listVerdicts()]);
   const trial = trials.find((t) => t.id === id);
   if (!trial) return h("p", { class: "err" }, "裁判が見つかりません");
   const stmts = allStmts.filter((s) => s.trial_id === id);
   const mine = stmts.find((s) => s.author_id === S.user.id);
   const other = stmts.find((s) => s.author_id !== S.user.id);
+  if (sub === "appeal") return viewAppealForm(trial, trials);
   const wrap = h("div", {}, h("a", { href: "#/trials" }, "← 裁判一覧"));
-  wrap.append(h("div", { class: "card" }, h("span", { class: "badge" }, STATUS[trial.status]), h("span", { class: "mute" }, fmtDate(trial.created_at)),
-    h("p", { class: "body" }, `件名：${await trialTitle(trial)}`)));
+  const level = trialLevel(trials, trial);
+  const original = trial.appeal_of && trials.find((t) => t.id === trial.appeal_of);
+  const appeal = appealOf(trials, trial);
+  wrap.append(h("div", { class: "card" }, h("span", { class: "badge" }, STATUS[trial.status]), level > 1 ? h("span", { class: "badge" }, levelLabel(level)) : null, h("span", { class: "mute" }, fmtDate(trial.created_at)),
+    h("p", { class: "body" }, `件名：${await trialTitle(trial)}`),
+    original ? h("a", { href: `#/trials/${original.id}` }, "原審を見る") : null,
+    appeal ? h("a", { href: `#/trials/${appeal.id}` }, "二審を見る") : null));
 
+  const judged = trial.status === "judged" || verdicts.some((v) => v.trial_id === id);
+  const m = mine && (await decryptRow(mine));
+  // 自分の文は判決（judged）まで編集できる。保存後は画面を描き直す。
+  const withEdit = (card) => {
+    if (!judged && !m.error) card.append(h("button", { type: "button", onclick: async () => card.replaceWith(await editCard(trial, mine, m)) }, "編集する"));
+    return card;
+  };
   if (!mine) {
-    wrap.append(h("div", { class: "card" }, h("h2", {}, "答弁（被告）"),
-      h("p", { class: "mute" }, "提出すると原告の起訴状が開示されます。"),
-      form([
-        h("div", {}, h("label", {}, "認否"), h("select", { name: "stance" }, h("option", {}, "認めます"), h("option", {}, "異議あり"))),
-        field("言い分", "claim", { area: true }),
-      ], "答弁を提出", async (v) => {
-        await backend.putStatement({ trial_id: id, role: "defendant", ...(await encryptJson(S.key, { stance: v.stance, claim: v.claim })) });
-        render();
-      })));
+    // 被告：原告の起訴状は開廷時点で読める。読んでから答弁を書く。
+    wrap.append(h("div", { class: "card" }, h("h2", {}, "起訴状（原告）"), stmtBody("plaintiff", await decryptRow(other))),
+      h("div", { class: "card" }, h("h2", {}, "答弁（被告）"),
+        form([
+          h("div", {}, h("label", {}, "認否"), h("select", { name: "stance" }, h("option", {}, "認めます"), h("option", {}, "異議あり"))),
+          field("言い分", "claim", { area: true }),
+        ], "答弁を提出", async (v) => {
+          await backend.putStatement({ trial_id: id, role: "defendant", ...(await encryptJson(S.key, { stance: v.stance, claim: v.claim })) });
+          render();
+        })));
     return wrap;
   }
-  const m = await decryptRow(mine);
   if (!other) {
-    wrap.append(h("div", { class: "card" }, h("span", { class: "badge ok" }, "提出済み"), h("span", { class: "badge warn" }, "相手待ち"),
-      stmtBody(mine.role, m)));
+    // 原告：自分の起訴状。被告の答弁を待つ。
+    wrap.append(withEdit(h("div", { class: "card" }, h("h2", {}, "起訴状（原告）"), h("span", { class: "badge warn" }, "答弁待ち"), stmtBody(mine.role, m))));
     return wrap;
   }
-  // 両者の文が揃った＝同時開示。status を revealed に進める（失敗は表示して続行しない）。
+  // 両者の文が揃った。status を revealed に進める（失敗は表示して続行しない）。
   if (trial.status === "open") await backend.setTrialStatus(id, "revealed");
   const o = await decryptRow(other);
-  const plaintiff = mine.role === "plaintiff" ? m : o;
-  const defendant = mine.role === "plaintiff" ? o : m;
-  wrap.append(h("div", { class: "card" }, h("h2", {}, "起訴状（原告）"), stmtBody("plaintiff", plaintiff)),
-    h("div", { class: "card" }, h("h2", {}, "答弁（被告）"), stmtBody("defendant", defendant)));
+  const mineIsPlaintiff = mine.role === "plaintiff";
+  const plaintiffCard = h("div", { class: "card" }, h("h2", {}, "起訴状（原告）"), stmtBody("plaintiff", mineIsPlaintiff ? m : o));
+  const defendantCard = h("div", { class: "card" }, h("h2", {}, "答弁（被告）"), stmtBody("defendant", mineIsPlaintiff ? o : m));
+  wrap.append(mineIsPlaintiff ? withEdit(plaintiffCard) : plaintiffCard, mineIsPlaintiff ? defendantCard : withEdit(defendantCard));
   const verdict = verdicts.find((v) => v.trial_id === id);
   if (verdict) {
     if (trial.status !== "judged") await backend.setTrialStatus(id, "judged");
-    wrap.append(h("div", { class: "card" }, h("h2", {}, "判決"), h("p", { class: "body" }, textOrError(await decryptRow(verdict)))));
+    wrap.append(h("div", { class: "card" }, h("h2", {}, "判決"), h("p", { class: "body" }, textOrError(await decryptRow(verdict))),
+      appeal ? h("a", { class: "btn", href: `#/trials/${appeal.id}` }, "二審を見る") : h("a", { class: "btn", href: `#/trials/${id}/appeal` }, "二審へ")));
   } else {
     wrap.append(h("div", { class: "card" }, h("h2", {}, "判決文の貼り付け"),
-      h("p", { class: "mute" }, "起訴状と答弁をMuseへ渡し、返ってきた判決文をここへ貼り付けて保存します。"),
+      h("p", { class: "mute" }, "2つの文（起訴状と答弁）をClaudeに渡して判決をもらい、ここに貼り付けて保存します。"),
       form([field("判決文", "text", { area: true })], "判決を保存", async (v) => {
         await backend.saveVerdict({ trial_id: id, ...(await encryptJson(S.key, { text: v.text })) });
         render();
       })));
   }
   return wrap;
+}
+// 二審の開廷フォーム：原審の件名を示したうえで、新しい件名＋起訴状を書く。提出した人が二審の原告になる。
+async function viewAppealForm(original, trials) {
+  if (original.status !== "judged") return h("p", { class: "err" }, "判決済みの裁判だけ二審へ進めます");
+  const wrap = h("div", {}, h("a", { href: `#/trials/${original.id}` }, "← 原審に戻る"));
+  wrap.append(h("div", { class: "card" }, h("h2", {}, `二審を開く（${levelLabel(trialLevel(trials, original) + 1)}）`),
+    h("p", { class: "mute" }, `原審の件名：${await trialTitle(original)}`),
+    form([
+      field("件名", "title"),
+      field("テーマ", "theme"),
+      field("言い分", "claim", { area: true }),
+      field("望む結果", "wish", { area: true }),
+    ], "二審を開廷する", async (v) => {
+      const title = String(v.title ?? "").trim();
+      if (!title) throw new Error("件名を入力してください");
+      const enc = await encryptJson(S.key, { title });
+      const t = await backend.openAppeal({ original_id: original.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv, ...(await encryptJson(S.key, { theme: v.theme, claim: v.claim, wish: v.wish })) });
+      location.hash = `#/trials/${t.id}`;
+    })));
+  return wrap;
+}
+// 編集フォーム：復号した現在の内容を初期値にし、保存で差し替える。原告は件名も直せる。
+async function editCard(trial, mine, m) {
+  const plaintiff = mine.role === "plaintiff";
+  const titleNow = plaintiff && trial.title_ciphertext ? await trialTitle(trial) : "";
+  const fields = plaintiff
+    ? [field("件名", "title", { value: titleNow }), field("テーマ", "theme", { value: m.theme }), field("言い分", "claim", { area: true, value: m.claim }), field("望む結果", "wish", { area: true, value: m.wish })]
+    : [h("div", {}, h("label", {}, "認否"), h("select", { name: "stance" }, ["認めます", "異議あり"].map((o) => h("option", o === m.stance ? { selected: "" } : {}, o)))), field("言い分", "claim", { area: true, value: m.claim })];
+  const f = form(fields, "保存する", async (v) => {
+    const payload = plaintiff ? { theme: v.theme, claim: v.claim, wish: v.wish } : { stance: v.stance, claim: v.claim };
+    let t;
+    if (plaintiff) {
+      t = String(v.title ?? "").trim();
+      if (!t) throw new Error("件名を入力してください");
+    }
+    await backend.updateStatement({ trial_id: trial.id, ...(await encryptJson(S.key, payload)) });
+    if (plaintiff) {
+      const enc = await encryptJson(S.key, { title: t });
+      await backend.updateTrialTitle({ trial_id: trial.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv });
+    }
+    render();
+  });
+  return h("div", { class: "card" }, h("h2", {}, plaintiff ? "起訴状を編集" : "答弁を編集"), f,
+    h("button", { type: "button", onclick: () => render() }, "キャンセル"));
 }
 function stmtBody(role, d) {
   if (d.error) return h("p", { class: "err" }, d.error);
@@ -346,10 +406,10 @@ async function render() {
     if (!S.pair) return $app.append(viewPairing());
     if (!S.key) return $app.append(viewPassphrase("unlock"));
     const route = location.hash.replace(/^#\/?/, "") || "today";
-    const [page, arg] = route.split("/");
+    const [page, arg, sub] = route.split("/");
     const tabs = [["today", "今日"], ["history", "履歴"], ["trials", "裁判"], ["settings", "設定"]];
     $tabs.append(...tabs.map(([k, label]) => h("a", { href: `#/${k}`, class: page === k ? "on" : "" }, label)));
-    const views = { today: viewToday, history: viewHistory, trials: () => (arg ? viewTrialDetail(arg) : viewTrials()), settings: viewSettings };
+    const views = { today: viewToday, history: viewHistory, trials: () => (arg ? viewTrialDetail(arg, sub) : viewTrials()), settings: viewSettings };
     const el = await (views[page] || viewToday)();
     if (mine === renderSeq) $app.replaceChildren(el);
   } catch (ex) {
