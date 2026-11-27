@@ -121,8 +121,8 @@ export function createSupabaseBackend(url, anonKey, storage = globalThis.localSt
       return { ...pair, member_count: 2 };
     },
 
-    async putAnswer({ pair_id, q_date, ciphertext, iv, q_ciphertext, q_iv }) {
-      return insertReturning("answers", { pair_id, q_date, author_id: session.user.id, ciphertext, iv, q_ciphertext, q_iv });
+    async putAnswer({ pair_id, q_date, q_slot = "morning", ciphertext, iv, q_ciphertext, q_iv }) {
+      return insertReturning("answers", { pair_id, q_date, q_slot, author_id: session.user.id, ciphertext, iv, q_ciphertext, q_iv });
     },
     async listAnswers(pair_id) {
       return api(`/rest/v1/answers?select=*&pair_id=eq.${pair_id}&order=q_date.desc`);

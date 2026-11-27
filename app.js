@@ -5,7 +5,7 @@ import { createMockBackend } from "./backend-mock.js";
 import { createSupabaseBackend } from "./backend-supabase.js";
 import { PBKDF2_ITERATIONS, iterationsFor, deriveKey, generateSalt, makeKeyCheck, verifyKeyCheck, encryptJson, decryptJson, exportKey, importKey } from "./crypto.js";
 import { trialLevel, levelLabel, appealOf } from "./appeal.js";
-import { questionFor, snapshotRow, todayString } from "./questions.js";
+import { questionFor, snapshotRow, todayString, slotsOn, isSlotOpen } from "./questions.js";
 
 const MOCK = !SUPABASE_URL && !SUPABASE_ANON_KEY;
 const CONFIG_ERROR = !MOCK && (!SUPABASE_URL || !SUPABASE_ANON_KEY) ? "config.js の SUPABASE_URL と SUPABASE_ANON_KEY は両方を設定してください" : null;
@@ -156,31 +156,46 @@ async function adoptKey(key) {
 }
 
 // ---------- 画面：今日の質問 ----------
+// 1スロット分のカード。今日画面・履歴画面で共用する。回答の対応付けは (q_date, q_slot) 単位。
+// 見出しは「日付　スロット名　第N問」。未解放なら質問文を出さず解放時刻だけ示す。
+// history=true は閲覧専用（従来どおり履歴からは回答フォームを出さない）。
+async function slotCard(date, slot, { custom, answers, now, link, history = false }) {
+  const q = questionFor(S.pair.start_date, date, custom, slot.id);
+  const head = `${date}　${slot.label}　第${q.number}問`;
+  if (!isSlotOpen(date, slot.id, now)) {
+    return h("div", { class: "card" }, h("p", { class: "mute" }, head), h("h2", {}, `${slot.label}の質問は${slot.opensHour}:00から`));
+  }
+  const rows = answers.filter((a) => a.q_date === date && (a.q_slot ?? "morning") === slot.id);
+  const mine = rows.find((a) => a.author_id === S.user.id);
+  const other = rows.find((a) => a.author_id !== S.user.id);
+  const qText = await questionText(rows, q);
+  const card = h("div", { class: "card" },
+    h("p", { class: "mute" }, head, q.cycle > 1 ? `（質問が一巡しました：${q.cycle}周目）` : ""),
+    h("h2", {}, qText),
+    link ? h("a", { href: "#/settings" }, "質問を追加する") : null);
+  if (!mine && history) {
+    card.append(h("span", { class: "badge" }, "未回答"), h("p", { class: "mute" }, "（回答していない日の相手の回答は見えません）"));
+  } else if (!mine) {
+    card.append(h("h2", {}, "あなたの回答"),
+      h("p", { class: "mute" }, "提出するまで相手の回答は見えません。答えない日はそのまま欠けとして残ります。"),
+      form([field("回答", "text", { area: true })], "提出する", async (v) => {
+        await backend.putAnswer({ pair_id: S.pair.id, q_date: date, q_slot: slot.id, ...(await encryptJson(S.key, { text: v.text })), ...(await encryptQuestion(qText)) });
+        render();
+      }));
+  } else if (!other) {
+    card.append(h("span", { class: "badge ok" }, "提出済み"), h("span", { class: "badge warn" }, history ? "相手未回答" : "相手待ち"),
+      h("p", { class: "body" }, textOrError(await decryptRow(mine))));
+  } else {
+    card.append(await answerPair(mine, other));
+  }
+  return card;
+}
 async function viewToday() {
   const today = todayString();
   const [custom, answers] = await Promise.all([customTexts(), backend.listAnswers(S.pair.id)]);
-  const q = questionFor(S.pair.start_date, today, custom);
-  const mine = answers.find((a) => a.q_date === today && a.author_id === S.user.id);
-  const other = answers.find((a) => a.q_date === today && a.author_id !== S.user.id);
-  const qText = await questionText(answers.filter((a) => a.q_date === today), q);
+  const now = new Date();
   const wrap = h("div", {});
-  wrap.append(h("div", { class: "card" },
-    h("p", { class: "mute" }, `${today}　第${q.number}問`, q.cycle > 1 ? `（質問が一巡しました：${q.cycle}周目）` : ""),
-    h("h2", {}, qText),
-    h("a", { href: "#/settings" }, "質問を追加する")));
-  if (!mine) {
-    wrap.append(h("div", { class: "card" }, h("h2", {}, "あなたの回答"),
-      h("p", { class: "mute" }, "提出するまで相手の回答は見えません。答えない日はそのまま欠けとして残ります。"),
-      form([field("回答", "text", { area: true })], "提出する", async (v) => {
-        await backend.putAnswer({ pair_id: S.pair.id, q_date: today, ...(await encryptJson(S.key, { text: v.text })), ...(await encryptQuestion(qText)) });
-        render();
-      })));
-  } else if (!other) {
-    wrap.append(h("div", { class: "card" }, h("span", { class: "badge ok" }, "提出済み"), h("span", { class: "badge warn" }, "相手待ち"),
-      h("p", { class: "body" }, textOrError(await decryptRow(mine)))));
-  } else {
-    wrap.append(await answerPair(mine, other));
-  }
+  for (const slot of slotsOn(today)) wrap.append(await slotCard(today, slot, { custom, answers, now, link: slot.id === "morning" }));
   return wrap;
 }
 const encryptQuestion = async (text) => {
@@ -189,7 +204,7 @@ const encryptQuestion = async (text) => {
 };
 async function answerPair(mine, other) {
   const [a, b] = await Promise.all([decryptRow(mine), decryptRow(other)]);
-  return h("div", { class: "card" }, h("span", { class: "badge ok" }, "開示"),
+  return h("div", {}, h("span", { class: "badge ok" }, "開示"),
     h("div", { class: "pair" }, h("div", {}, h("span", { class: "who" }, "あなた"), textOrError(a)), h("div", {}, h("span", { class: "who" }, "相手"), textOrError(b))));
 }
 
@@ -199,17 +214,8 @@ async function viewHistory() {
   const wrap = h("div", {});
   const dates = [];
   for (let d = new Date(`${todayString()}T00:00:00`); todayString(d) >= S.pair.start_date; d.setDate(d.getDate() - 1)) dates.push(todayString(d));
-  for (const date of dates) {
-    const q = questionFor(S.pair.start_date, date, custom);
-    const mine = answers.find((a) => a.q_date === date && a.author_id === S.user.id);
-    const other = answers.find((a) => a.q_date === date && a.author_id !== S.user.id);
-    const qText = await questionText(answers.filter((a) => a.q_date === date), q);
-    const card = h("div", { class: "card" }, h("p", { class: "mute" }, `${date}　第${q.number}問`), h("h2", {}, qText));
-    if (mine && other) card.append((await answerPair(mine, other)).firstChild.nextSibling);
-    else if (mine) card.append(h("span", { class: "badge warn" }, "相手未回答"), h("p", { class: "body" }, textOrError(await decryptRow(mine))));
-    else card.append(h("span", { class: "badge" }, "未回答"), h("p", { class: "mute" }, "（回答していない日の相手の回答は見えません）"));
-    wrap.append(card);
-  }
+  const now = new Date();
+  for (const date of dates) for (const slot of slotsOn(date)) wrap.append(await slotCard(date, slot, { custom, answers, now, link: false, history: true }));
   return wrap;
 }
 

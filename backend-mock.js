@@ -8,10 +8,14 @@ const uid = () => globalThis.crypto.randomUUID();
 const now = () => new Date().toISOString();
 
 import { PBKDF2_ITERATIONS, MIN_PBKDF2_ITERATIONS } from "./crypto.js";
-import { todayString } from "./questions.js";
+import { todayString, isSlotOpen, slotById } from "./questions.js";
 
-// today：ローカル日付を返す関数（テストで時計を固定するために差し替え可能）
-export function createMockBackend(storage = globalThis.localStorage, { today = () => todayString() } = {}) {
+// 時計の差し込み口（テストで固定するため）：
+//   now：現在時刻（Date、または日付文字列）を返す関数。新規テストで時刻つきのスロットゲートを検証するのに使う。
+//   today：ローカル日付文字列を返す関数（従来の口）。日付文字列だけの時計は「その日の終わり」＝全スロット解放済みとして扱う。
+// どちらも無ければ実時計（new Date()）。now が優先。
+export function createMockBackend(storage = globalThis.localStorage, { today, now: clock } = {}) {
+  const clockNow = clock ?? (today ? () => today() : () => new Date());
   const emptyDb = () => ({ users: [], pairs: [], pair_members: [], answers: [], trials: [], trial_statements: [], verdicts: [], custom_questions: [] });
   const load = () => {
     const raw = storage.getItem(DB_KEY);
@@ -84,15 +88,18 @@ export function createMockBackend(storage = globalThis.localStorage, { today = (
       return { ...pair, member_count: 2 };
     },
 
-    // answers：自分の行は常時。相手の行は「同じ q_date に自分の行がある」ときだけ。
-    async putAnswer({ pair_id, q_date, ciphertext, iv, q_ciphertext, q_iv }) {
+    // answers：自分の行は常時。相手の行は「同じ (q_date, q_slot) に自分の行がある」ときだけ。
+    async putAnswer({ pair_id, q_date, q_slot = "morning", ciphertext, iv, q_ciphertext, q_iv }) {
       const db = load();
       const user = me();
       if (!isMember(db, pair_id, user)) throw new Error("このペアのメンバーではありません");
       if (!q_ciphertext || !q_iv) throw new Error("質問文のスナップショットがありません");
-      if (q_date > today()) throw new Error("未来の日付には回答できません");
-      if (db.answers.some((a) => a.pair_id === pair_id && a.q_date === q_date && a.author_id === user)) throw new Error("この日はすでに回答済みです");
-      const row = { id: uid(), pair_id, q_date, author_id: user, ciphertext, iv, q_ciphertext, q_iv, created_at: now() };
+      if (!slotById(q_slot)) throw new Error(`不正なスロットです: ${q_slot}`);
+      const c = clockNow();
+      if (q_date > (typeof c === "string" ? c : todayString(c))) throw new Error("未来の日付には回答できません");
+      if (!isSlotOpen(q_date, q_slot, c)) throw new Error("このスロットはまだ解放されていません");
+      if (db.answers.some((a) => a.pair_id === pair_id && a.q_date === q_date && (a.q_slot ?? "morning") === q_slot && a.author_id === user)) throw new Error("このスロットはすでに回答済みです");
+      const row = { id: uid(), pair_id, q_date, q_slot, author_id: user, ciphertext, iv, q_ciphertext, q_iv, created_at: now() };
       db.answers.push(row);
       save(db);
       return row;
@@ -101,8 +108,9 @@ export function createMockBackend(storage = globalThis.localStorage, { today = (
       const db = load();
       const user = me();
       if (!isMember(db, pair_id, user)) return [];
-      const mine = new Set(db.answers.filter((a) => a.pair_id === pair_id && a.author_id === user).map((a) => a.q_date));
-      return db.answers.filter((a) => a.pair_id === pair_id && (a.author_id === user || mine.has(a.q_date)));
+      const key = (a) => `${a.q_date}|${a.q_slot ?? "morning"}`;
+      const mine = new Set(db.answers.filter((a) => a.pair_id === pair_id && a.author_id === user).map(key));
+      return db.answers.filter((a) => a.pair_id === pair_id && (a.author_id === user || mine.has(key(a)))).map((a) => ({ ...a, q_slot: a.q_slot ?? "morning" }));
     },
 
     async listTrials(pair_id) {
