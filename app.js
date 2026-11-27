@@ -1,4 +1,5 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
+import { stmtLines } from "./stmt.js";
 import { createMockBackend } from "./backend-mock.js";
 import { createSupabaseBackend } from "./backend-supabase.js";
 import { PBKDF2_ITERATIONS, iterationsFor, deriveKey, generateSalt, makeKeyCheck, verifyKeyCheck, encryptJson, decryptJson, exportKey, importKey } from "./crypto.js";
@@ -218,14 +219,13 @@ async function viewTrials() {
   wrap.append(h("div", { class: "card" }, h("h2", {}, "新規開廷（原告として起訴）"),
     form([
       field("件名", "title"),
-      field("テーマ", "theme"),
       field("言い分", "claim", { area: true }),
       field("望む結果", "wish", { area: true }),
     ], "開廷する", async (v) => {
       const title = String(v.title ?? "").trim();
       if (!title) throw new Error("件名を入力してください");
       const enc = await encryptJson(S.key, { title });
-      const t = await backend.openTrial({ pair_id: S.pair.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv, ...(await encryptJson(S.key, { theme: v.theme, claim: v.claim, wish: v.wish })) });
+      const t = await backend.openTrial({ pair_id: S.pair.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv, ...(await encryptJson(S.key, { claim: v.claim, wish: v.wish })) });
       location.hash = `#/trials/${t.id}`;
     })));
   if (!trials.length) wrap.append(h("p", { class: "mute" }, "まだ裁判はありません。"));
@@ -300,7 +300,7 @@ async function viewTrialDetail(id, sub) {
       appeal ? h("a", { class: "btn", href: `#/trials/${appeal.id}` }, "二審を見る") : h("a", { class: "btn", href: `#/trials/${id}/appeal` }, "二審へ")));
   } else {
     wrap.append(h("div", { class: "card" }, h("h2", {}, "判決文の貼り付け"),
-      h("p", { class: "mute" }, "2つの文（起訴状と答弁）をClaudeに渡して判決をもらい、ここに貼り付けて保存します。"),
+      h("p", { class: "mute" }, "2つの文（起訴状と答弁）をMuseに渡して判決をもらい、ここに貼り付けて保存します。"),
       form([field("判決文", "text", { area: true })], "判決を保存", async (v) => {
         await backend.saveVerdict({ trial_id: id, ...(await encryptJson(S.key, { text: v.text })) });
         render();
@@ -316,14 +316,13 @@ async function viewAppealForm(original, trials) {
     h("p", { class: "mute" }, `原審の件名：${await trialTitle(original)}`),
     form([
       field("件名", "title"),
-      field("テーマ", "theme"),
       field("言い分", "claim", { area: true }),
       field("望む結果", "wish", { area: true }),
     ], "二審を開廷する", async (v) => {
       const title = String(v.title ?? "").trim();
       if (!title) throw new Error("件名を入力してください");
       const enc = await encryptJson(S.key, { title });
-      const t = await backend.openAppeal({ original_id: original.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv, ...(await encryptJson(S.key, { theme: v.theme, claim: v.claim, wish: v.wish })) });
+      const t = await backend.openAppeal({ original_id: original.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv, ...(await encryptJson(S.key, { claim: v.claim, wish: v.wish })) });
       location.hash = `#/trials/${t.id}`;
     })));
   return wrap;
@@ -333,10 +332,10 @@ async function editCard(trial, mine, m) {
   const plaintiff = mine.role === "plaintiff";
   const titleNow = plaintiff && trial.title_ciphertext ? await trialTitle(trial) : "";
   const fields = plaintiff
-    ? [field("件名", "title", { value: titleNow }), field("テーマ", "theme", { value: m.theme }), field("言い分", "claim", { area: true, value: m.claim }), field("望む結果", "wish", { area: true, value: m.wish })]
+    ? [field("件名", "title", { value: titleNow }), field("言い分", "claim", { area: true, value: m.claim }), field("望む結果", "wish", { area: true, value: m.wish })]
     : [h("div", {}, h("label", {}, "認否"), h("select", { name: "stance" }, ["認めます", "異議あり"].map((o) => h("option", o === m.stance ? { selected: "" } : {}, o)))), field("言い分", "claim", { area: true, value: m.claim })];
   const f = form(fields, "保存する", async (v) => {
-    const payload = plaintiff ? { theme: v.theme, claim: v.claim, wish: v.wish } : { stance: v.stance, claim: v.claim };
+    const payload = plaintiff ? { claim: v.claim, wish: v.wish } : { stance: v.stance, claim: v.claim };
     let t;
     if (plaintiff) {
       t = String(v.title ?? "").trim();
@@ -354,9 +353,7 @@ async function editCard(trial, mine, m) {
 }
 function stmtBody(role, d) {
   if (d.error) return h("p", { class: "err" }, d.error);
-  const lines = role === "plaintiff"
-    ? [["テーマ", d.theme], ["言い分", d.claim], ["望む結果", d.wish]]
-    : [["認否", d.stance], ["言い分", d.claim]];
+  const lines = stmtLines(role, d);
   return h("div", {}, lines.map(([k, v]) => h("p", { class: "body" }, h("span", { class: "who mute" }, k), v)));
 }
 
