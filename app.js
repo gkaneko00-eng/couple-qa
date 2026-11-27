@@ -211,27 +211,35 @@ async function viewHistory() {
 
 // ---------- 画面：裁判 ----------
 async function viewTrials() {
-  const [trials, stmts, verdicts] = await Promise.all([backend.listTrials(S.pair.id), backend.listStatements(), backend.listVerdicts()]);
+  const trials = await backend.listTrials(S.pair.id);
   const wrap = h("div", {});
   wrap.append(h("div", { class: "card" }, h("h2", {}, "新規開廷（原告として起訴）"),
     form([
+      field("件名", "title"),
       field("テーマ", "theme"),
       field("言い分", "claim", { area: true }),
       field("望む結果", "wish", { area: true }),
     ], "開廷する", async (v) => {
-      const t = await backend.openTrial({ pair_id: S.pair.id, ...(await encryptJson(S.key, { theme: v.theme, claim: v.claim, wish: v.wish })) });
+      const title = String(v.title ?? "").trim();
+      if (!title) throw new Error("件名を入力してください");
+      const enc = await encryptJson(S.key, { title });
+      const t = await backend.openTrial({ pair_id: S.pair.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv, ...(await encryptJson(S.key, { theme: v.theme, claim: v.claim, wish: v.wish })) });
       location.hash = `#/trials/${t.id}`;
     })));
   if (!trials.length) wrap.append(h("p", { class: "mute" }, "まだ裁判はありません。"));
   for (const t of trials) {
-    const plaintiffRow = stmts.find((s) => s.trial_id === t.id && s.role === "plaintiff"); // 見えている＝自分も提出済み
-    const dec = plaintiffRow ? await decryptRow(plaintiffRow) : null;
-    const shown = dec ? (dec.error ?? dec.theme) : null;
     wrap.append(h("a", { class: "card item", href: `#/trials/${t.id}` },
       h("span", { class: `badge ${t.status === "judged" ? "ok" : ""}` }, STATUS[t.status]), h("span", { class: "mute" }, fmtDate(t.created_at)),
-      h("div", {}, shown ?? "（相手が起訴。答弁を提出すると内容が開示されます）")));
+      h("div", {}, await trialTitle(t))));
   }
   return wrap;
+}
+
+// 件名（trials 側の暗号文。被告も答弁前に読める）。NULL は旧データ。
+async function trialTitle(t) {
+  if (!t.title_ciphertext) return "（件名なし）";
+  const d = await decryptRow({ ciphertext: t.title_ciphertext, iv: t.title_iv });
+  return d.error ?? d.title;
 }
 
 async function viewTrialDetail(id) {
@@ -242,7 +250,8 @@ async function viewTrialDetail(id) {
   const mine = stmts.find((s) => s.author_id === S.user.id);
   const other = stmts.find((s) => s.author_id !== S.user.id);
   const wrap = h("div", {}, h("a", { href: "#/trials" }, "← 裁判一覧"));
-  wrap.append(h("div", { class: "card" }, h("span", { class: "badge" }, STATUS[trial.status]), h("span", { class: "mute" }, fmtDate(trial.created_at))));
+  wrap.append(h("div", { class: "card" }, h("span", { class: "badge" }, STATUS[trial.status]), h("span", { class: "mute" }, fmtDate(trial.created_at)),
+    h("p", { class: "body" }, `件名：${await trialTitle(trial)}`)));
 
   if (!mine) {
     wrap.append(h("div", { class: "card" }, h("h2", {}, "答弁（被告）"),

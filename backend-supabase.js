@@ -132,8 +132,8 @@ export function createSupabaseBackend(url, anonKey, storage = globalThis.localSt
       return api(`/rest/v1/trials?select=*&pair_id=eq.${pair_id}&order=created_at.desc`);
     },
     // 開廷（trials 作成＋原告の文）と判決保存（verdicts 挿入＋status 更新）は RPC で不可分に行う。
-    async openTrial({ pair_id, ciphertext, iv }) {
-      return api("/rest/v1/rpc/open_trial", { method: "POST", body: { p_pair: pair_id, p_ciphertext: ciphertext, p_iv: iv } });
+    async openTrial({ pair_id, title_ciphertext, title_iv, ciphertext, iv }) {
+      return api("/rest/v1/rpc/open_trial", { method: "POST", body: { p_pair: pair_id, p_title_ciphertext: title_ciphertext, p_title_iv: title_iv, p_ciphertext: ciphertext, p_iv: iv } });
     },
     async setTrialStatus(trial_id, status) {
       const rows = await api(`/rest/v1/trials?id=eq.${trial_id}`, { method: "PATCH", body: { status }, prefer: "return=representation" });

@@ -110,11 +110,11 @@ export function createMockBackend(storage = globalThis.localStorage, { today = (
       return isMember(db, pair_id, me()) ? db.trials.filter((t) => t.pair_id === pair_id) : [];
     },
     // 開廷：trials 作成＋原告の文の保存を不可分に行う（検証をすべて終えてから1回の save で書く）。
-    async openTrial({ pair_id, ciphertext, iv }) {
+    async openTrial({ pair_id, title_ciphertext, title_iv, ciphertext, iv }) {
       const db = load();
       const user = me();
       if (!isMember(db, pair_id, user)) throw new Error("このペアのメンバーではありません");
-      const t = { id: uid(), pair_id, status: "open", created_at: now() };
+      const t = { id: uid(), pair_id, title_ciphertext: title_ciphertext ?? null, title_iv: title_iv ?? null, status: "open", created_at: now() };
       db.trials.push(t);
       db.trial_statements.push({ id: uid(), trial_id: t.id, author_id: user, role: "plaintiff", ciphertext, iv, created_at: now() });
       save(db);
