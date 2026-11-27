@@ -1,0 +1,192 @@
+// モックアダプタ：localStorage 上で動くバックエンド。Supabase 側の RLS と同じ規則をここでも実装する。
+// 同一端末で2ユーザーを切り替えて全フローを試すためのもの（本番データには使わない）。
+const DB_KEY = "cqa_mock_db";
+const SESSION_KEY = "cqa_mock_session";
+
+const TRIAL_STATUSES = ["open", "revealed", "judged"]; // schema.sql の CHECK と同じ
+const uid = () => globalThis.crypto.randomUUID();
+const now = () => new Date().toISOString();
+
+import { PBKDF2_ITERATIONS, MIN_PBKDF2_ITERATIONS } from "./crypto.js";
+import { todayString } from "./questions.js";
+
+// today：ローカル日付を返す関数（テストで時計を固定するために差し替え可能）
+export function createMockBackend(storage = globalThis.localStorage, { today = () => todayString() } = {}) {
+  const emptyDb = () => ({ users: [], pairs: [], pair_members: [], answers: [], trials: [], trial_statements: [], verdicts: [], custom_questions: [] });
+  const load = () => {
+    const raw = storage.getItem(DB_KEY);
+    return raw ? JSON.parse(raw) : emptyDb();
+  };
+  const save = (db) => storage.setItem(DB_KEY, JSON.stringify(db));
+  const me = () => {
+    const id = storage.getItem(SESSION_KEY);
+    if (!id) throw new Error("ログインしていません");
+    return id;
+  };
+  const myPairId = (db, user) => db.pair_members.find((m) => m.user_id === user)?.pair_id ?? null;
+  const isMember = (db, pairId, user) => db.pair_members.some((m) => m.pair_id === pairId && m.user_id === user);
+  const pairOfTrial = (db, trialId) => db.trials.find((t) => t.id === trialId)?.pair_id;
+
+  return {
+    mode: "mock",
+
+    async signUp(email, password) {
+      const db = load();
+      email = String(email).trim().toLowerCase();
+      if (!email || !password) throw new Error("ユーザー名とパスワードを入力してください");
+      if (db.users.some((u) => u.email === email)) throw new Error("そのユーザー名は登録済みです");
+      const user = { id: uid(), email, password };
+      db.users.push(user);
+      save(db);
+      storage.setItem(SESSION_KEY, user.id);
+      return { id: user.id, email };
+    },
+    async signIn(email, password) {
+      const u = load().users.find((x) => x.email === String(email).trim().toLowerCase());
+      if (!u || u.password !== password) throw new Error("ユーザー名またはパスワードが違います");
+      storage.setItem(SESSION_KEY, u.id);
+      return { id: u.id, email: u.email };
+    },
+    async signOut() {
+      storage.removeItem(SESSION_KEY);
+    },
+    async getUser() {
+      const id = storage.getItem(SESSION_KEY);
+      const u = id && load().users.find((x) => x.id === id);
+      return u ? { id: u.id, email: u.email } : null;
+    },
+
+    async getMyPair() {
+      const db = load();
+      const pid = myPairId(db, me());
+      return pid ? { ...db.pairs.find((p) => p.id === pid), member_count: db.pair_members.filter((m) => m.pair_id === pid).length } : null;
+    },
+    async createPair({ start_date, salt, key_check, kdf_iterations = PBKDF2_ITERATIONS }) {
+      if (!Number.isInteger(kdf_iterations) || kdf_iterations < MIN_PBKDF2_ITERATIONS) throw new Error("反復回数が不正です");
+      const db = load();
+      const user = me();
+      if (myPairId(db, user)) throw new Error("すでにペアに参加しています");
+      const pair = { id: uid(), invite_code: uid().replace(/-/g, "").slice(0, 8).toUpperCase(), start_date, salt, key_check, kdf_iterations, created_at: now() };
+      db.pairs.push(pair);
+      db.pair_members.push({ pair_id: pair.id, user_id: user });
+      save(db);
+      return { ...pair, member_count: 1 };
+    },
+    async joinPair(code) {
+      const db = load();
+      const user = me();
+      if (myPairId(db, user)) throw new Error("すでにペアに参加しています");
+      const pair = db.pairs.find((p) => p.invite_code === String(code).trim().toUpperCase());
+      if (!pair) throw new Error("招待コードが見つかりません");
+      if (db.pair_members.filter((m) => m.pair_id === pair.id).length >= 2) throw new Error("このペアはすでに2人です");
+      db.pair_members.push({ pair_id: pair.id, user_id: user });
+      save(db);
+      return { ...pair, member_count: 2 };
+    },
+
+    // answers：自分の行は常時。相手の行は「同じ q_date に自分の行がある」ときだけ。
+    async putAnswer({ pair_id, q_date, ciphertext, iv, q_ciphertext, q_iv }) {
+      const db = load();
+      const user = me();
+      if (!isMember(db, pair_id, user)) throw new Error("このペアのメンバーではありません");
+      if (!q_ciphertext || !q_iv) throw new Error("質問文のスナップショットがありません");
+      if (q_date > today()) throw new Error("未来の日付には回答できません");
+      if (db.answers.some((a) => a.pair_id === pair_id && a.q_date === q_date && a.author_id === user)) throw new Error("この日はすでに回答済みです");
+      const row = { id: uid(), pair_id, q_date, author_id: user, ciphertext, iv, q_ciphertext, q_iv, created_at: now() };
+      db.answers.push(row);
+      save(db);
+      return row;
+    },
+    async listAnswers(pair_id) {
+      const db = load();
+      const user = me();
+      if (!isMember(db, pair_id, user)) return [];
+      const mine = new Set(db.answers.filter((a) => a.pair_id === pair_id && a.author_id === user).map((a) => a.q_date));
+      return db.answers.filter((a) => a.pair_id === pair_id && (a.author_id === user || mine.has(a.q_date)));
+    },
+
+    async listTrials(pair_id) {
+      const db = load();
+      return isMember(db, pair_id, me()) ? db.trials.filter((t) => t.pair_id === pair_id) : [];
+    },
+    // 開廷：trials 作成＋原告の文の保存を不可分に行う（検証をすべて終えてから1回の save で書く）。
+    async openTrial({ pair_id, ciphertext, iv }) {
+      const db = load();
+      const user = me();
+      if (!isMember(db, pair_id, user)) throw new Error("このペアのメンバーではありません");
+      const t = { id: uid(), pair_id, status: "open", created_at: now() };
+      db.trials.push(t);
+      db.trial_statements.push({ id: uid(), trial_id: t.id, author_id: user, role: "plaintiff", ciphertext, iv, created_at: now() });
+      save(db);
+      return t;
+    },
+    async setTrialStatus(trial_id, status) {
+      const db = load();
+      const t = db.trials.find((x) => x.id === trial_id);
+      if (!t || !isMember(db, t.pair_id, me())) throw new Error("裁判が見つかりません");
+      if (!TRIAL_STATUSES.includes(status)) throw new Error(`不正な状態です: ${status}`);
+      t.status = status;
+      save(db);
+    },
+    // trial_statements：相手の文は「同じ trial に自分の文がある」ときだけ。
+    async putStatement({ trial_id, role, ciphertext, iv }) {
+      const db = load();
+      const user = me();
+      const pid = pairOfTrial(db, trial_id);
+      if (!pid || !isMember(db, pid, user)) throw new Error("裁判が見つかりません");
+      if (db.trial_statements.some((s) => s.trial_id === trial_id && (s.author_id === user || s.role === role))) throw new Error("この裁判にはすでに提出済みです");
+      const row = { id: uid(), trial_id, author_id: user, role, ciphertext, iv, created_at: now() };
+      db.trial_statements.push(row);
+      save(db);
+      return row;
+    },
+    async listStatements() {
+      const db = load();
+      const user = me();
+      const mine = new Set(db.trial_statements.filter((s) => s.author_id === user).map((s) => s.trial_id));
+      return db.trial_statements.filter((s) => {
+        const pid = pairOfTrial(db, s.trial_id);
+        return pid && isMember(db, pid, user) && (s.author_id === user || mine.has(s.trial_id));
+      });
+    },
+    // 判決保存：verdicts 挿入＋status を judged へ更新を不可分に行う。
+    // 判決は双方の文が開示されている裁判にだけ置ける（自分の文が存在することを条件にする）。
+    async saveVerdict({ trial_id, ciphertext, iv }) {
+      const db = load();
+      const user = me();
+      const pid = pairOfTrial(db, trial_id);
+      if (!pid || !isMember(db, pid, user)) throw new Error("裁判が見つかりません");
+      if (db.verdicts.some((v) => v.trial_id === trial_id)) throw new Error("判決はすでに保存済みです");
+      const stmts = db.trial_statements.filter((s) => s.trial_id === trial_id);
+      if (stmts.length < 2 || !stmts.some((s) => s.author_id === user)) throw new Error("双方の提出が揃うまで判決は保存できません");
+      const row = { id: uid(), trial_id, ciphertext, iv, created_at: now() };
+      db.verdicts.push(row);
+      db.trials.find((t) => t.id === trial_id).status = "judged";
+      save(db);
+      return row;
+    },
+    async listVerdicts() {
+      const db = load();
+      const user = me();
+      return db.verdicts.filter((v) => {
+        const pid = pairOfTrial(db, v.trial_id);
+        return pid && isMember(db, pid, user);
+      });
+    },
+
+    // 自作の質問（暗号文のみ）。出題順は追加順。
+    async addCustomQuestion({ pair_id, ciphertext, iv }) {
+      const db = load();
+      if (!isMember(db, pair_id, me())) throw new Error("このペアのメンバーではありません");
+      const row = { id: uid(), pair_id, ciphertext, iv, created_at: now() };
+      db.custom_questions.push(row);
+      save(db);
+      return row;
+    },
+    async listCustomQuestions(pair_id) {
+      const db = load();
+      if (!isMember(db, pair_id, me())) return [];
+      return db.custom_questions.filter((q) => q.pair_id === pair_id); // 配列は追加順
+    },
+  };
+}
