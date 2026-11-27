@@ -1,5 +1,6 @@
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 import { stmtLines } from "./stmt.js";
+import { buildMuseText } from "./copytext.js";
 import { createMockBackend } from "./backend-mock.js";
 import { createSupabaseBackend } from "./backend-supabase.js";
 import { PBKDF2_ITERATIONS, iterationsFor, deriveKey, generateSalt, makeKeyCheck, verifyKeyCheck, encryptJson, decryptJson, exportKey, importKey } from "./crypto.js";
@@ -293,6 +294,16 @@ async function viewTrialDetail(id, sub) {
   const plaintiffCard = h("div", { class: "card" }, h("h2", {}, "起訴状（原告）"), stmtBody("plaintiff", mineIsPlaintiff ? m : o));
   const defendantCard = h("div", { class: "card" }, h("h2", {}, "答弁（被告）"), stmtBody("defendant", mineIsPlaintiff ? o : m));
   wrap.append(mineIsPlaintiff ? withEdit(plaintiffCard) : plaintiffCard, mineIsPlaintiff ? defendantCard : withEdit(defendantCard));
+  const p = mineIsPlaintiff ? m : o;
+  const d = mineIsPlaintiff ? o : m;
+  if (!p.error && !d.error) {
+    let original;
+    if (trial.appeal_of) {
+      const ov = verdicts.find((v) => v.trial_id === trial.appeal_of);
+      original = { title: await originalTitle(trial.appeal_of, trials), verdict: ov ? textOrError(await decryptRow(ov)) : "（なし）" };
+    }
+    wrap.append(copyButton(buildMuseText({ title: trial.title_ciphertext ? await trialTitle(trial) : null, plaintiff: p, defendant: d, original })));
+  }
   const verdict = verdicts.find((v) => v.trial_id === id);
   if (verdict) {
     if (trial.status !== "judged") await backend.setTrialStatus(id, "judged");
@@ -307,6 +318,40 @@ async function viewTrialDetail(id, sub) {
       })));
   }
   return wrap;
+}
+async function originalTitle(id, trials) {
+  const t = trials.find((x) => x.id === id);
+  return t?.title_ciphertext ? await trialTitle(t) : null;
+}
+async function writeClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    // フォールバック：textarea + execCommand
+  }
+  const ta = h("textarea", { style: "position:fixed;opacity:0" });
+  ta.value = text;
+  document.body.append(ta);
+  ta.select();
+  const ok = document.execCommand("copy");
+  ta.remove();
+  if (!ok) throw new Error("コピーに失敗しました");
+}
+function copyButton(text) {
+  const note = h("span", { class: "mute" });
+  const btn = h("button", { type: "button", onclick: async () => {
+    try {
+      await writeClipboard(text);
+      note.className = "mute";
+      note.textContent = "コピーしました";
+    } catch (e) {
+      note.className = "err";
+      note.textContent = e.message;
+    }
+    setTimeout(() => { note.textContent = ""; }, 3000);
+  } }, "Museに渡す文面をコピー");
+  return h("div", { class: "card" }, btn, " ", note);
 }
 // 二審の開廷フォーム：原審の件名を示したうえで、新しい件名＋起訴状を書く。提出した人が二審の原告になる。
 async function viewAppealForm(original, trials) {
