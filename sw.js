@@ -1,6 +1,6 @@
 // 殻（HTML/JS/CSS）だけをキャッシュする。他オリジン（Supabase）は一切触らない。
-const CACHE = "cqa-shell-v6";
-const SHELL = ["./", "index.html", "app.js", "style.css", "crypto.js", "questions.js", "appeal.js", "stmt.js", "copytext.js", "pending.js", "badge.js", "backend-mock.js", "backend-supabase.js", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
+const CACHE = "cqa-shell-v7";
+const SHELL = ["./", "index.html", "app.js", "style.css", "crypto.js", "questions.js", "appeal.js", "stmt.js", "copytext.js", "pending.js", "badge.js", "customq.js", "backend-mock.js", "backend-supabase.js", "config.js", "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

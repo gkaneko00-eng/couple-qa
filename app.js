@@ -7,6 +7,7 @@ import { PBKDF2_ITERATIONS, iterationsFor, deriveKey, generateSalt, makeKeyCheck
 import { trialLevel, levelLabel, appealOf } from "./appeal.js";
 import { summarize } from "./pending.js";
 import { setBadge, clearBadge } from "./badge.js";
+import { ownCustom } from "./customq.js";
 import { questionFor, snapshotRow, todayString, slotsOn, isSlotOpen } from "./questions.js";
 
 const MOCK = !SUPABASE_URL && !SUPABASE_ANON_KEY;
@@ -75,12 +76,16 @@ async function questionText(rows, calc) {
 }
 
 // 自作質問を復号して出題列に足す文字列の配列にする（追加順。復号できないものも位置は保つ）
-async function customTexts() {
+// author_id を保持する（設定画面の一覧は自分が追加した分だけに絞る）。出題計算には全件を使う。
+async function customEntries() {
   const rows = await backend.listCustomQuestions(S.pair.id);
   return Promise.all(rows.map(async (r) => {
     const d = await decryptRow(r);
-    return d.error ? "（復号できない質問）" : d.text;
+    return { author_id: r.author_id ?? null, text: d.error ? "（復号できない質問）" : d.text };
   }));
+}
+async function customTexts() {
+  return (await customEntries()).map((e) => e.text);
 }
 
 // ---------- 未対応（pending.js の定義を使う）----------
@@ -475,19 +480,19 @@ function stmtBody(role, d) {
 
 // ---------- 画面：設定 ----------
 async function viewSettings() {
-  const custom = await customTexts();
+  const mineCustom = ownCustom(await customEntries(), S.user.id).map((e) => e.text);
   return h("div", {},
     h("div", { class: "card" }, h("h2", {}, "ペア"), h("p", {}, "招待コード："), h("span", { class: "code" }, S.pair.invite_code),
       h("p", { class: "mute" }, `参加人数 ${S.pair.member_count}/2　開始日 ${S.pair.start_date}`)),
     h("div", { class: "card" }, h("h2", {}, "質問を追加"),
-      h("p", { class: "mute" }, `初期14問の後に、追加順で出題されます（現在 ${custom.length} 問を追加済み）。内容は暗号化して保存されます。`),
+      h("p", { class: "mute" }, `初期14問の後に、追加順で出題されます（あなたが追加した質問：${mineCustom.length} 問）。あなたが追加した質問だけが表示されます。相手が追加した質問は、出題されるまでここには出ません。内容は暗号化して保存されます。`),
       form([field("質問", "text", { area: true })], "追加する", async (v) => {
         const text = v.text.trim();
         if (!text) throw new Error("質問を入力してください");
         await backend.addCustomQuestion({ pair_id: S.pair.id, ...(await encryptJson(S.key, { text })) });
         render();
       }),
-      custom.length ? h("ol", { start: 15 }, custom.map((t) => h("li", {}, t))) : null),
+      mineCustom.length ? h("ol", {}, mineCustom.map((t) => h("li", {}, t))) : null),
     notifyCard(),
     h("div", { class: "card" }, h("h2", {}, "パスフレーズの再入力"),
       h("p", { class: "mute" }, "鍵を再導出します（端末の鍵を入れ直したいときに）。"),

@@ -245,7 +245,7 @@ export function createMockBackend(storage = globalThis.localStorage, { today, no
     async addCustomQuestion({ pair_id, ciphertext, iv }) {
       const db = load();
       if (!isMember(db, pair_id, me())) throw new Error("このペアのメンバーではありません");
-      const row = { id: uid(), pair_id, ciphertext, iv, created_at: now() };
+      const row = { id: uid(), pair_id, ciphertext, iv, author_id: me(), created_at: now() };
       db.custom_questions.push(row);
       save(db);
       return row;

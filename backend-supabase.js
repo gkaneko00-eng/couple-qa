@@ -174,7 +174,8 @@ export function createSupabaseBackend(url, anonKey, storage = globalThis.localSt
     },
 
     async addCustomQuestion({ pair_id, ciphertext, iv }) {
-      return insertReturning("custom_questions", { pair_id, ciphertext, iv });
+      if (!session) throw new Error("ログインしていません");
+      return insertReturning("custom_questions", { pair_id, ciphertext, iv, author_id: session.user.id }); // 追加者は自分のセッションから（詐称不可）
     },
     async listCustomQuestions(pair_id) {
       return api(`/rest/v1/custom_questions?select=*&pair_id=eq.${pair_id}&order=created_at.asc,id.asc`);
