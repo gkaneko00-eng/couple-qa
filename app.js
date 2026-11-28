@@ -5,13 +5,15 @@ import { createMockBackend } from "./backend-mock.js";
 import { createSupabaseBackend } from "./backend-supabase.js";
 import { PBKDF2_ITERATIONS, iterationsFor, deriveKey, generateSalt, makeKeyCheck, verifyKeyCheck, encryptJson, decryptJson, exportKey, importKey } from "./crypto.js";
 import { trialLevel, levelLabel, appealOf } from "./appeal.js";
+import { summarize } from "./pending.js";
+import { setBadge, clearBadge } from "./badge.js";
 import { questionFor, snapshotRow, todayString, slotsOn, isSlotOpen } from "./questions.js";
 
 const MOCK = !SUPABASE_URL && !SUPABASE_ANON_KEY;
 const CONFIG_ERROR = !MOCK && (!SUPABASE_URL || !SUPABASE_ANON_KEY) ? "config.js の SUPABASE_URL と SUPABASE_ANON_KEY は両方を設定してください" : null;
 const backend = MOCK || CONFIG_ERROR ? createMockBackend() : createSupabaseBackend(SUPABASE_URL, SUPABASE_ANON_KEY);
 
-const S = { user: null, pair: null, key: null, creating: false };
+const S = { user: null, pair: null, key: null, creating: false, pending: null, viewsError: false, page: "today" };
 const $app = document.getElementById("app");
 const $top = document.getElementById("top");
 const $tabs = document.getElementById("tabs");
@@ -79,6 +81,51 @@ async function customTexts() {
     const d = await decryptRow(r);
     return d.error ? "（復号できない質問）" : d.text;
   }));
+}
+
+// ---------- 未対応（pending.js の定義を使う）----------
+// 未対応の計算に必要なデータを取って数える。取得に失敗したら null（バッジ類を変えない）。
+// verdict_views だけは migration-006 未適用などで失敗しうるので、失敗時は判決未読を 0 件として扱う（他の件数は出す）。
+async function loadPending() {
+  try {
+    const [answers, trials, statements, verdicts, views] = await Promise.all([
+      backend.listAnswers(S.pair.id), backend.listTrials(S.pair.id), backend.listStatements(), backend.listVerdicts(),
+      backend.listVerdictViews().catch((ex) => { console.warn("既読の取得に失敗（判決未読は前回値を保ちます）", ex); return null; }),
+    ]);
+    S.viewsError = !views;
+    const p = summarize({ answers, trials, statements, verdicts, views, userId: S.user.id, now: new Date() });
+    if (!views && S.pending) {
+      // 既読が取れないときは判決未読だけ前回値を引き継ぐ（0 に戻して見落とさせない）
+      const { verdicts: n, verdictIds } = S.pending;
+      return { ...p, verdicts: n, verdictIds, trials: p.defenses + n, total: p.total + n };
+    }
+    return p;
+  } catch (ex) {
+    console.warn("未対応の取得に失敗", ex);
+    return null;
+  }
+}
+const syncBadge = () => (S.pending && S.user ? setBadge(S.pending.total) : null);
+async function refreshPending() {
+  const p = await loadPending();
+  if (!p || !S.user || !S.pair) return; // 取得中にログアウトされた場合は反映しない
+  S.pending = p;
+  renderTabs();
+  syncBadge();
+}
+const TAB_DEFS = [["today", "今日"], ["history", "履歴"], ["trials", "裁判"], ["settings", "設定"]];
+function renderTabs() {
+  const count = { today: S.pending?.questions ?? 0, trials: S.pending?.trials ?? 0 };
+  $tabs.replaceChildren(...TAB_DEFS.map(([k, label]) => h("a", { href: `#/${k}`, class: S.page === k ? "on" : "" }, label, count[k] > 0 ? h("span", { class: "tabbadge" }, count[k]) : null)));
+}
+function pendingBanner() {
+  const p = S.pending;
+  if (!p || p.total === 0) return null;
+  const parts = [];
+  if (p.questions) parts.push(`未回答の質問が${p.questions}件`);
+  if (p.defenses) parts.push(`答弁待ちの裁判が${p.defenses}件`);
+  if (p.verdicts) parts.push(`未読の判決が${p.verdicts}件`);
+  return h("div", { class: "card banner" }, `${parts.join("、")}あります`, p.trials ? h("a", { href: "#/trials" }, "　裁判を見る") : null);
 }
 
 // ---------- 画面：ログイン ----------
@@ -195,6 +242,8 @@ async function viewToday() {
   const [custom, answers] = await Promise.all([customTexts(), backend.listAnswers(S.pair.id)]);
   const now = new Date();
   const wrap = h("div", {});
+  const banner = pendingBanner();
+  if (banner) wrap.append(banner);
   for (const slot of slotsOn(today)) wrap.append(await slotCard(today, slot, { custom, answers, now, link: slot.id === "morning" }));
   return wrap;
 }
@@ -235,10 +284,14 @@ async function viewTrials() {
       const t = await backend.openTrial({ pair_id: S.pair.id, title_ciphertext: enc.ciphertext, title_iv: enc.iv, ...(await encryptJson(S.key, { claim: v.claim, wish: v.wish })) });
       location.hash = `#/trials/${t.id}`;
     })));
+  if (S.viewsError) wrap.append(h("p", { class: "mute" }, "判決の既読情報を取得できないため、判決の未読表示は更新されていません。"));
   if (!trials.length) wrap.append(h("p", { class: "mute" }, "まだ裁判はありません。"));
   for (const t of trials) {
     wrap.append(h("a", { class: "card item", href: `#/trials/${t.id}` },
-      h("span", { class: `badge ${t.status === "judged" ? "ok" : ""}` }, STATUS[t.status]), h("span", { class: "mute" }, fmtDate(t.created_at)),
+      h("span", { class: `badge ${t.status === "judged" ? "ok" : ""}` }, STATUS[t.status]),
+      S.pending?.defenseIds.has(t.id) ? h("span", { class: "badge warn" }, "あなたの答弁待ち") : null,
+      S.pending?.verdictIds.has(t.id) ? h("span", { class: "badge warn" }, "判決あり・未読") : null,
+      h("span", { class: "mute" }, fmtDate(t.created_at)),
       h("div", {}, await trialTitle(t), trialLevel(trials, t) > 1 ? h("span", { class: "badge" }, levelLabel(trialLevel(trials, t))) : null)));
   }
   return wrap;
@@ -313,8 +366,20 @@ async function viewTrialDetail(id, sub) {
   const verdict = verdicts.find((v) => v.trial_id === id);
   if (verdict) {
     if (trial.status !== "judged") await backend.setTrialStatus(id, "judged");
-    wrap.append(h("div", { class: "card" }, h("h2", {}, "判決"), h("p", { class: "body" }, textOrError(await decryptRow(verdict))),
+    const vd = await decryptRow(verdict);
+    wrap.append(h("div", { class: "card" }, h("h2", {}, "判決"), h("p", { class: "body" }, textOrError(vd)),
       appeal ? h("a", { class: "btn", href: `#/trials/${appeal.id}` }, "二審を見る") : h("a", { class: "btn", href: `#/trials/${id}/appeal` }, "二審へ")));
+    // 判決カードが画面に載った後で既読にする（render が呼ぶ）。一覧を見ただけでは既読にしない。失敗しても画面は壊さない。
+    if (!vd.error && (S.pending?.verdictIds.has(id) || S.viewsError)) {
+      wrap.afterShown = async () => {
+        try {
+          await backend.markVerdictSeen(id);
+          await refreshPending();
+        } catch (ex) {
+          console.warn("既読の記録に失敗", ex);
+        }
+      };
+    }
   } else {
     wrap.append(h("div", { class: "card" }, h("h2", {}, "判決文の貼り付け"),
       h("p", { class: "mute" }, "2つの文（起訴状と答弁）をMuseに渡して判決をもらい、ここに貼り付けて保存します。"),
@@ -423,6 +488,7 @@ async function viewSettings() {
         render();
       }),
       custom.length ? h("ol", { start: 15 }, custom.map((t) => h("li", {}, t))) : null),
+    notifyCard(),
     h("div", { class: "card" }, h("h2", {}, "パスフレーズの再入力"),
       h("p", { class: "mute" }, "鍵を再導出します（端末の鍵を入れ直したいときに）。"),
       form([field("パスフレーズ", "pass", { type: "password" })], "再導出", async (v) => {
@@ -434,10 +500,32 @@ async function viewSettings() {
       })),
     h("div", { class: "card" }, h("button", { class: "sub", onclick: logout }, "ログアウト")));
 }
+const PERM_LABEL = { default: "未設定", granted: "許可済み", denied: "拒否（端末の設定から変更してください）" };
+function notifyCard() {
+  if (typeof Notification === "undefined") return null; // 非対応環境ではボタン自体を出さない
+  const state = h("span", {}, PERM_LABEL[Notification.permission] ?? Notification.permission);
+  const err = h("div", { class: "err" });
+  const card = h("div", { class: "card" }, h("h2", {}, "通知"), h("p", {}, "許可状態：", state),
+    h("p", { class: "mute" }, "バッジ表示のために使います。アプリを閉じている間の通知は今後の対応です"));
+  if (Notification.permission === "default") {
+    card.append(h("button", { type: "button", onclick: async () => {
+      err.textContent = "";
+      try {
+        const r = await Notification.requestPermission();
+        state.textContent = PERM_LABEL[r] ?? r;
+        syncBadge();
+      } catch (ex) {
+        err.textContent = ex.message || String(ex);
+      }
+    } }, "通知を許可する"), err);
+  }
+  return card;
+}
 async function logout() {
+  clearBadge();
   if (S.pair) sessionStorage.removeItem(keyStore(S.pair.id));
   await backend.signOut();
-  Object.assign(S, { user: null, pair: null, key: null, creating: false });
+  Object.assign(S, { user: null, pair: null, key: null, creating: false, pending: null });
   render();
 }
 
@@ -450,16 +538,23 @@ async function render() {
   const mine = ++renderSeq;
   try {
     if (CONFIG_ERROR) return $app.append(h("p", { class: "err" }, CONFIG_ERROR));
-    if (!S.user) return $app.append(viewLogin());
+    if (!S.user) { clearBadge(); return $app.append(viewLogin()); }
     if (!S.pair) return $app.append(viewPairing());
     if (!S.key) return $app.append(viewPassphrase("unlock"));
     const route = location.hash.replace(/^#\/?/, "") || "today";
     const [page, arg, sub] = route.split("/");
-    const tabs = [["today", "今日"], ["history", "履歴"], ["trials", "裁判"], ["settings", "設定"]];
-    $tabs.append(...tabs.map(([k, label]) => h("a", { href: `#/${k}`, class: page === k ? "on" : "" }, label)));
+    S.page = page;
+    renderTabs();
+    S.pending = (await loadPending()) ?? S.pending; // 今日・裁判一覧が使う。取得失敗時は前回値のまま
+    if (mine !== renderSeq) return;
     const views = { today: viewToday, history: viewHistory, trials: () => (arg ? viewTrialDetail(arg, sub) : viewTrials()), settings: viewSettings };
     const el = await (views[page] || viewToday)();
-    if (mine === renderSeq) $app.replaceChildren(el);
+    if (mine === renderSeq) {
+      $app.replaceChildren(el);
+      renderTabs();
+      syncBadge();
+      el.afterShown?.();
+    }
   } catch (ex) {
     if (mine === renderSeq) $app.append(h("p", { class: "err" }, `エラー：${ex.message || ex}`));
   }
@@ -492,5 +587,8 @@ async function boot() {
 }
 
 window.addEventListener("hashchange", render);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && S.user && S.pair && S.key) refreshPending();
+});
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch((e) => console.warn("SW登録失敗", e));
 boot();

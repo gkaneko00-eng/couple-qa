@@ -16,7 +16,7 @@ import { todayString, isSlotOpen, slotById } from "./questions.js";
 // どちらも無ければ実時計（new Date()）。now が優先。
 export function createMockBackend(storage = globalThis.localStorage, { today, now: clock } = {}) {
   const clockNow = clock ?? (today ? () => today() : () => new Date());
-  const emptyDb = () => ({ users: [], pairs: [], pair_members: [], answers: [], trials: [], trial_statements: [], verdicts: [], custom_questions: [] });
+  const emptyDb = () => ({ users: [], pairs: [], pair_members: [], answers: [], trials: [], trial_statements: [], verdicts: [], verdict_views: [], custom_questions: [] });
   const load = () => {
     const raw = storage.getItem(DB_KEY);
     return raw ? JSON.parse(raw) : emptyDb();
@@ -210,6 +210,8 @@ export function createMockBackend(storage = globalThis.localStorage, { today, no
       if (stmts.length < 2 || !stmts.some((s) => s.author_id === user)) throw new Error("双方の提出が揃うまで判決は保存できません");
       const row = { id: uid(), trial_id, ciphertext, iv, created_at: now() };
       db.verdicts.push(row);
+      db.verdict_views ??= [];
+      if (!db.verdict_views.some((v) => v.trial_id === trial_id && v.user_id === user)) db.verdict_views.push({ trial_id, user_id: user, seen_at: now() }); // 保存者は保存時点で既読（save_verdict RPC と同じ）
       db.trials.find((t) => t.id === trial_id).status = "judged";
       save(db);
       return row;
@@ -221,6 +223,22 @@ export function createMockBackend(storage = globalThis.localStorage, { today, no
         const pid = pairOfTrial(db, v.trial_id);
         return pid && isMember(db, pid, user);
       });
+    },
+    // 判決の既読：自分の行だけ読める／書ける。2回目以降は何もしない（冪等）。
+    async listVerdictViews() {
+      const db = load();
+      const user = me();
+      return (db.verdict_views ?? []).filter((v) => v.user_id === user);
+    },
+    async markVerdictSeen(trial_id) {
+      const db = load();
+      const user = me();
+      const pid = pairOfTrial(db, trial_id);
+      if (!pid || !isMember(db, pid, user)) throw new Error("裁判が見つかりません");
+      db.verdict_views ??= [];
+      if (db.verdict_views.some((v) => v.trial_id === trial_id && v.user_id === user)) return;
+      db.verdict_views.push({ trial_id, user_id: user, seen_at: now() });
+      save(db);
     },
 
     // 自作の質問（暗号文のみ）。出題順は追加順。

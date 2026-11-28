@@ -165,6 +165,13 @@ export function createSupabaseBackend(url, anonKey, storage = globalThis.localSt
     async listVerdicts() {
       return api("/rest/v1/verdicts?select=*");
     },
+    // 判決の既読（RLS で自分の行のみ）。重複は無視（冪等）。
+    async listVerdictViews() {
+      return api(`/rest/v1/verdict_views?select=*&user_id=eq.${session.user.id}`);
+    },
+    async markVerdictSeen(trial_id) {
+      await api("/rest/v1/verdict_views?on_conflict=trial_id,user_id", { method: "POST", body: { trial_id, user_id: session.user.id }, prefer: "resolution=ignore-duplicates,return=minimal" });
+    },
 
     async addCustomQuestion({ pair_id, ciphertext, iv }) {
       return insertReturning("custom_questions", { pair_id, ciphertext, iv });
