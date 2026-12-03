@@ -210,7 +210,8 @@ async function adoptKey(key) {
 // ---------- 画面：今日の質問 ----------
 // 1スロット分のカード。今日画面・履歴画面で共用する。回答の対応付けは (q_date, q_slot) 単位。
 // 見出しは「日付　スロット名　第N問」。未解放なら質問文を出さず解放時刻だけ示す。
-// history=true は閲覧専用（従来どおり履歴からは回答フォームを出さない）。
+// 未回答かつ解放済みなら、今日画面・履歴画面のどちらでも同じ回答フォームを出す。
+// history は表示文言の出し分け（相手未回答／相手待ち）にのみ使い、回答可否の判定には使わない。
 async function slotCard(date, slot, { custom, answers, now, link, history = false }) {
   const q = questionFor(S.pair.start_date, date, custom, slot.id);
   const head = `${date}　${slot.label}　第${q.number}問`;
@@ -225,10 +226,8 @@ async function slotCard(date, slot, { custom, answers, now, link, history = fals
     h("p", { class: "mute" }, head, q.cycle > 1 ? `（質問が一巡しました：${q.cycle}周目）` : ""),
     h("h2", {}, qText),
     link ? h("a", { href: "#/settings" }, "質問を追加する") : null);
-  if (!mine && history) {
-    card.append(h("span", { class: "badge" }, "未回答"), h("p", { class: "mute" }, "（回答していない日の相手の回答は見えません）"));
-  } else if (!mine) {
-    card.append(h("h2", {}, "あなたの回答"),
+  if (!mine) {
+    card.append(h("span", { class: "badge" }, "未回答"), h("h2", {}, "あなたの回答"),
       h("p", { class: "mute" }, "提出するまで相手の回答は見えません。答えない日はそのまま欠けとして残ります。"),
       form([field("回答", "text", { area: true })], "提出する", async (v) => {
         await backend.putAnswer({ pair_id: S.pair.id, q_date: date, q_slot: slot.id, ...(await encryptJson(S.key, { text: v.text })), ...(await encryptQuestion(qText)) });
